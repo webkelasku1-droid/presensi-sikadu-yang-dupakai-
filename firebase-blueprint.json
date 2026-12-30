@@ -1,0 +1,541 @@
+{
+  "entities": {
+    "SchoolLogo": {
+      "title": "School Logo",
+      "description": "Dedicated document storing the school logo data URL for cross-URL display without bloating operational documents.",
+      "type": "object",
+      "properties": {
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 520000,
+          "description": "Base64 image data URL (PNG, JPEG, WEBP, GIF) up to 350 KB binary, or empty string when reset."
+        },
+        "hasLogo": {
+          "type": "boolean",
+          "description": "Whether a custom school logo is currently set."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the logo was last updated."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the admin who updated the logo."
+        }
+      },
+      "required": ["dataUrl", "hasLogo", "updatedAt", "updatedBy"]
+    },
+    "SchoolSettings": {
+      "title": "School Settings",
+      "description": "Non-secret school metadata (principal name and NIP). Never stores PINs, password hashes, or API tokens.",
+      "type": "object",
+      "properties": {
+        "principalName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Principal full name."
+        },
+        "principalNip": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Principal NIP identifier."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were last updated."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the admin who updated settings."
+        }
+      },
+      "required": ["principalName", "principalNip", "updatedAt", "updatedBy"]
+    },
+    "SyncMeta": {
+      "title": "Cloud Sync Metadata",
+      "description": "Summary metadata of the most recent full Firestore cloud sync.",
+      "type": "object",
+      "properties": {
+        "lastSyncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last completed cloud sync."
+        },
+        "lastSyncedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the admin who ran the sync."
+        },
+        "sourceOrigin": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Origin URL from which the sync was performed."
+        },
+        "studentsCount": {
+          "type": "integer",
+          "description": "Number of synced student documents."
+        },
+        "attendanceLogsCount": {
+          "type": "integer",
+          "description": "Number of synced attendance log documents."
+        },
+        "schedulesCount": {
+          "type": "integer",
+          "description": "Number of synced schedule documents."
+        },
+        "sikaduAccountsCount": {
+          "type": "integer",
+          "description": "Number of synced SIKADU account metadata documents."
+        },
+        "teacherNotesCount": {
+          "type": "integer",
+          "description": "Number of synced teacher note documents."
+        },
+        "hasLogo": {
+          "type": "boolean",
+          "description": "Whether the school logo was included in the last sync."
+        }
+      },
+      "required": [
+        "lastSyncedAt",
+        "lastSyncedBy",
+        "sourceOrigin",
+        "studentsCount",
+        "attendanceLogsCount",
+        "schedulesCount",
+        "sikaduAccountsCount",
+        "teacherNotesCount",
+        "hasLogo"
+      ]
+    },
+    "StudentRecord": {
+      "title": "Student Record",
+      "description": "Student directory entry including parent WhatsApp phone (PII, strictly admin-only).",
+      "type": "object",
+      "properties": {
+        "nisn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Student NISN identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Student full name."
+        },
+        "className": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Student class name."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Parent WhatsApp number (PII)."
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "QR/barcode string."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Creator admin Firebase Auth UID."
+        }
+      },
+      "required": ["nisn", "name", "className", "phone", "barcode", "updatedAt", "ownerUid"]
+    },
+    "ScheduleRecord": {
+      "title": "Schedule Record",
+      "description": "School attendance time schedule for a weekday (1=Monday .. 6=Saturday).",
+      "type": "object",
+      "properties": {
+        "dayOfWeek": {
+          "type": "integer",
+          "description": "Weekday integer from 1 to 6."
+        },
+        "day": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "description": "Day label in Indonesian."
+        },
+        "masuk": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "description": "Check-in cutoff time (HH:MM)."
+        },
+        "pulang": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "description": "Check-out time (HH:MM)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Creator admin Firebase Auth UID."
+        }
+      },
+      "required": ["dayOfWeek", "day", "masuk", "pulang", "updatedAt", "ownerUid"]
+    },
+    "AttendanceRecord": {
+      "title": "Attendance Record",
+      "description": "Daily attendance log for a student (strictly admin-only).",
+      "type": "object",
+      "properties": {
+        "attendanceDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO date YYYY-MM-DD."
+        },
+        "nisn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Student NISN."
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Student full name."
+        },
+        "className": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Student class name."
+        },
+        "jamMasuk": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Check-in time."
+        },
+        "statusMasuk": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Check-in status label."
+        },
+        "jamPulang": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Check-out time."
+        },
+        "statusPulang": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Check-out status label."
+        },
+        "metode": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Recording method."
+        },
+        "statusWa": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "WhatsApp notification status."
+        },
+        "keterangan": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Additional notes."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Creator admin Firebase Auth UID."
+        }
+      },
+      "required": [
+        "attendanceDate",
+        "nisn",
+        "studentName",
+        "className",
+        "jamMasuk",
+        "statusMasuk",
+        "jamPulang",
+        "statusPulang",
+        "metode",
+        "statusWa",
+        "keterangan",
+        "updatedAt",
+        "ownerUid"
+      ]
+    },
+    "SikaduAccountRecord": {
+      "title": "SIKADU Account Metadata",
+      "description": "Non-secret SIKADU account directory metadata. Never stores password hashes or plaintext passwords.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Kepsek", "Wali", "Guru", "Siswa"],
+          "description": "Account role."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Username, NIP, or NISN."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Display full name."
+        },
+        "className": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Assigned class name if applicable."
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Teaching subject if applicable."
+        },
+        "hasPassword": {
+          "type": "boolean",
+          "description": "Whether a password hash exists on the server (hash itself is never synced)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Creator admin Firebase Auth UID."
+        }
+      },
+      "required": [
+        "role",
+        "username",
+        "name",
+        "className",
+        "subject",
+        "hasPassword",
+        "updatedAt",
+        "ownerUid"
+      ]
+    },
+    "TeacherNoteRecord": {
+      "title": "Teacher Note Record",
+      "description": "Teacher observation note linked to a student (strictly admin-only).",
+      "type": "object",
+      "properties": {
+        "noteDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO date YYYY-MM-DD."
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Subject name."
+        },
+        "className": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Class name."
+        },
+        "nisn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Target student NISN."
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Target student name."
+        },
+        "teacherNip": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Author teacher NIP."
+        },
+        "teacherName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Author teacher name."
+        },
+        "noteText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Teacher note body."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Creator admin Firebase Auth UID."
+        }
+      },
+      "required": [
+        "noteDate",
+        "subject",
+        "className",
+        "nisn",
+        "studentName",
+        "teacherNip",
+        "teacherName",
+        "noteText",
+        "updatedAt",
+        "ownerUid"
+      ]
+    },
+    "AdminEntry": {
+      "title": "Admin Allowlist Entry",
+      "description": "Read-own, non-client-writable document marking additional verified admins.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether admin access is active."
+        }
+      },
+      "required": ["enabled"]
+    },
+    "AllowedEmail": {
+      "title": "Allowed Shared Admin Email",
+      "description": "Bootstrapped-admin-managed allowlist of additional Google email addresses permitted to access the shared school Firestore database.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Lowercase Google email address matching the document ID."
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the email was granted shared admin access."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the bootstrapped admin who added this email."
+        }
+      },
+      "required": ["email", "addedAt", "addedBy"]
+    }
+  },
+  "firestore": {
+    "/school_config/logo": {
+      "schema": { "$ref": "#/entities/SchoolLogo" },
+      "description": "Publicly readable (get only) school logo doc for cross-URL display; admin-only writes."
+    },
+    "/school_config/settings": {
+      "schema": { "$ref": "#/entities/SchoolSettings" },
+      "description": "Admin-only school principal metadata."
+    },
+    "/school_config/sync_meta": {
+      "schema": { "$ref": "#/entities/SyncMeta" },
+      "description": "Admin-only metadata recording last cloud sync timestamp and counts."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRecord" },
+      "description": "Admin-only student records (contains parent phone PII)."
+    },
+    "/schedules/{dayKey}": {
+      "schema": { "$ref": "#/entities/ScheduleRecord" },
+      "description": "Admin-only weekday attendance schedule records."
+    },
+    "/attendance_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Admin-only daily attendance records."
+    },
+    "/sikadu_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/SikaduAccountRecord" },
+      "description": "Admin-only SIKADU account metadata (strictly no passwords/hashes)."
+    },
+    "/teacher_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/TeacherNoteRecord" },
+      "description": "Admin-only teacher observation notes."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminEntry" },
+      "description": "Server/Console-managed admin role allowlist; read-own only, zero client writes."
+    },
+    "/allowed_emails/{email}": {
+      "schema": { "$ref": "#/entities/AllowedEmail" },
+      "description": "Shared admin email allowlist; users may get their own entry, only bootstrapped admin may list/create/delete."
+    },
+    "/user_workspaces/{uid}/config/logo": {
+      "schema": { "$ref": "#/entities/SchoolLogo" },
+      "description": "Owner-isolated personal cloud workspace logo doc for any verified Google account."
+    },
+    "/user_workspaces/{uid}/config/settings": {
+      "schema": { "$ref": "#/entities/SchoolSettings" },
+      "description": "Owner-isolated personal cloud workspace school settings doc."
+    },
+    "/user_workspaces/{uid}/config/sync_meta": {
+      "schema": { "$ref": "#/entities/SyncMeta" },
+      "description": "Owner-isolated personal cloud workspace sync metadata doc."
+    },
+    "/user_workspaces/{uid}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRecord" },
+      "description": "Owner-isolated personal cloud workspace student records."
+    },
+    "/user_workspaces/{uid}/schedules/{dayKey}": {
+      "schema": { "$ref": "#/entities/ScheduleRecord" },
+      "description": "Owner-isolated personal cloud workspace weekday schedules."
+    },
+    "/user_workspaces/{uid}/attendance_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Owner-isolated personal cloud workspace attendance logs."
+    },
+    "/user_workspaces/{uid}/sikadu_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/SikaduAccountRecord" },
+      "description": "Owner-isolated personal cloud workspace SIKADU account metadata (no secrets)."
+    },
+    "/user_workspaces/{uid}/teacher_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/TeacherNoteRecord" },
+      "description": "Owner-isolated personal cloud workspace teacher notes."
+    }
+  }
+}

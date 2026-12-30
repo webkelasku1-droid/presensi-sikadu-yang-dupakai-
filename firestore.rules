@@ -1,0 +1,730 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Security Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidEmailId(email) {
+      return email is string &&
+        email.size() >= 5 &&
+        email.size() <= 160 &&
+        email == email.lower() &&
+        email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in [
+          'webkelasku1@gmail.com',
+          'apra8255@gmail.com'
+        ];
+    }
+
+    function isAllowedAdminEmail() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 5 &&
+        request.auth.token.email.size() <= 160 &&
+        exists(/databases/$(database)/documents/allowed_emails/$(request.auth.token.email.lower()));
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        isAllowedAdminEmail()
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isWorkspaceOwner(uid) {
+      return isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // O(1) header check avoids regex evaluation limits on up to 520 KB base64 logo strings
+    function isLogoDataUrl(val) {
+      return val is string &&
+        val.size() <= 520000 &&
+        (
+          val == '' ||
+          (
+            val.size() >= 25 &&
+            (
+              val[0:22] == 'data:image/png;base64,' ||
+              val[0:23] == 'data:image/jpeg;base64,' ||
+              val[0:22] == 'data:image/jpg;base64,' ||
+              val[0:23] == 'data:image/webp;base64,' ||
+              val[0:22] == 'data:image/gif;base64,'
+            )
+          )
+        );
+    }
+
+    function isValidRole(val) {
+      return val is string && val in ['Admin', 'Kepsek', 'Wali', 'Guru', 'Siswa'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (no existing()/diff() inside helpers)
+    // -------------------------------------------------------------------------
+    function isValidAllowedEmail(data, emailId) {
+      return data.keys().hasAll(['email', 'addedAt', 'addedBy']) &&
+        data.keys().hasOnly(['email', 'addedAt', 'addedBy']) &&
+        isValidEmailId(data.email) &&
+        data.email == emailId &&
+        data.addedAt is timestamp &&
+        data.addedAt == request.time &&
+        data.addedBy is string &&
+        data.addedBy.size() >= 1 &&
+        data.addedBy.size() <= 128 &&
+        data.addedBy == request.auth.uid;
+    }
+
+    function isValidSchoolLogo(data) {
+      return data.keys().hasAll(['dataUrl', 'hasLogo', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['dataUrl', 'hasLogo', 'updatedAt', 'updatedBy']) &&
+        isLogoDataUrl(data.dataUrl) &&
+        data.hasLogo is bool &&
+        data.hasLogo == (data.dataUrl != '') &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.updatedBy is string &&
+        data.updatedBy.size() >= 1 &&
+        data.updatedBy.size() <= 128 &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidSchoolSettings(data) {
+      return data.keys().hasAll(['principalName', 'principalNip', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['principalName', 'principalNip', 'updatedAt', 'updatedBy']) &&
+        data.principalName is string &&
+        data.principalName.size() <= 160 &&
+        data.principalNip is string &&
+        data.principalNip.size() <= 60 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.updatedBy is string &&
+        data.updatedBy.size() >= 1 &&
+        data.updatedBy.size() <= 128 &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidSyncMeta(data) {
+      return data.keys().hasAll([
+          'lastSyncedAt',
+          'lastSyncedBy',
+          'sourceOrigin',
+          'studentsCount',
+          'attendanceLogsCount',
+          'schedulesCount',
+          'sikaduAccountsCount',
+          'teacherNotesCount',
+          'hasLogo'
+        ]) &&
+        data.keys().hasOnly([
+          'lastSyncedAt',
+          'lastSyncedBy',
+          'sourceOrigin',
+          'studentsCount',
+          'attendanceLogsCount',
+          'schedulesCount',
+          'sikaduAccountsCount',
+          'teacherNotesCount',
+          'hasLogo'
+        ]) &&
+        data.lastSyncedAt is timestamp &&
+        data.lastSyncedAt == request.time &&
+        data.lastSyncedBy is string &&
+        data.lastSyncedBy.size() >= 1 &&
+        data.lastSyncedBy.size() <= 128 &&
+        data.lastSyncedBy == request.auth.uid &&
+        data.sourceOrigin is string &&
+        data.sourceOrigin.size() <= 200 &&
+        data.studentsCount is int &&
+        data.studentsCount >= 0 &&
+        data.studentsCount <= 100000 &&
+        data.attendanceLogsCount is int &&
+        data.attendanceLogsCount >= 0 &&
+        data.attendanceLogsCount <= 500000 &&
+        data.schedulesCount is int &&
+        data.schedulesCount >= 0 &&
+        data.schedulesCount <= 14 &&
+        data.sikaduAccountsCount is int &&
+        data.sikaduAccountsCount >= 0 &&
+        data.sikaduAccountsCount <= 100000 &&
+        data.teacherNotesCount is int &&
+        data.teacherNotesCount >= 0 &&
+        data.teacherNotesCount <= 500000 &&
+        data.hasLogo is bool;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['nisn', 'name', 'className', 'phone', 'barcode', 'updatedAt', 'ownerUid']) &&
+        data.keys().hasOnly(['nisn', 'name', 'className', 'phone', 'barcode', 'updatedAt', 'ownerUid']) &&
+        data.nisn is string &&
+        data.nisn.size() >= 1 &&
+        data.nisn.size() <= 40 &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 160 &&
+        data.className is string &&
+        data.className.size() <= 40 &&
+        data.phone is string &&
+        data.phone.size() <= 40 &&
+        data.barcode is string &&
+        data.barcode.size() <= 80 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128;
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll(['dayOfWeek', 'day', 'masuk', 'pulang', 'updatedAt', 'ownerUid']) &&
+        data.keys().hasOnly(['dayOfWeek', 'day', 'masuk', 'pulang', 'updatedAt', 'ownerUid']) &&
+        data.dayOfWeek is int &&
+        data.dayOfWeek >= 1 &&
+        data.dayOfWeek <= 6 &&
+        data.day is string &&
+        data.day.size() >= 1 &&
+        data.day.size() <= 20 &&
+        data.masuk is string &&
+        data.masuk.size() >= 1 &&
+        data.masuk.size() <= 10 &&
+        data.pulang is string &&
+        data.pulang.size() >= 1 &&
+        data.pulang.size() <= 10 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128;
+    }
+
+    function isValidAttendanceLog(data) {
+      return data.keys().hasAll([
+          'attendanceDate',
+          'nisn',
+          'studentName',
+          'className',
+          'jamMasuk',
+          'statusMasuk',
+          'jamPulang',
+          'statusPulang',
+          'metode',
+          'statusWa',
+          'keterangan',
+          'updatedAt',
+          'ownerUid'
+        ]) &&
+        data.keys().hasOnly([
+          'attendanceDate',
+          'nisn',
+          'studentName',
+          'className',
+          'jamMasuk',
+          'statusMasuk',
+          'jamPulang',
+          'statusPulang',
+          'metode',
+          'statusWa',
+          'keterangan',
+          'updatedAt',
+          'ownerUid'
+        ]) &&
+        isIsoDate(data.attendanceDate) &&
+        data.nisn is string &&
+        data.nisn.size() >= 1 &&
+        data.nisn.size() <= 40 &&
+        data.studentName is string &&
+        data.studentName.size() <= 160 &&
+        data.className is string &&
+        data.className.size() <= 40 &&
+        data.jamMasuk is string &&
+        data.jamMasuk.size() <= 20 &&
+        data.statusMasuk is string &&
+        data.statusMasuk.size() <= 40 &&
+        data.jamPulang is string &&
+        data.jamPulang.size() <= 20 &&
+        data.statusPulang is string &&
+        data.statusPulang.size() <= 40 &&
+        data.metode is string &&
+        data.metode.size() <= 60 &&
+        data.statusWa is string &&
+        data.statusWa.size() <= 120 &&
+        data.keterangan is string &&
+        data.keterangan.size() <= 300 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128;
+    }
+
+    function isValidSikaduAccount(data) {
+      return data.keys().hasAll([
+          'role',
+          'username',
+          'name',
+          'className',
+          'subject',
+          'hasPassword',
+          'updatedAt',
+          'ownerUid'
+        ]) &&
+        data.keys().hasOnly([
+          'role',
+          'username',
+          'name',
+          'className',
+          'subject',
+          'hasPassword',
+          'updatedAt',
+          'ownerUid'
+        ]) &&
+        isValidRole(data.role) &&
+        data.username is string &&
+        data.username.size() >= 1 &&
+        data.username.size() <= 64 &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 160 &&
+        data.className is string &&
+        data.className.size() <= 40 &&
+        data.subject is string &&
+        data.subject.size() <= 80 &&
+        data.hasPassword is bool &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128;
+    }
+
+    function isValidTeacherNote(data) {
+      return data.keys().hasAll([
+          'noteDate',
+          'subject',
+          'className',
+          'nisn',
+          'studentName',
+          'teacherNip',
+          'teacherName',
+          'noteText',
+          'updatedAt',
+          'ownerUid'
+        ]) &&
+        data.keys().hasOnly([
+          'noteDate',
+          'subject',
+          'className',
+          'nisn',
+          'studentName',
+          'teacherNip',
+          'teacherName',
+          'noteText',
+          'updatedAt',
+          'ownerUid'
+        ]) &&
+        isIsoDate(data.noteDate) &&
+        data.subject is string &&
+        data.subject.size() <= 80 &&
+        data.className is string &&
+        data.className.size() <= 40 &&
+        data.nisn is string &&
+        data.nisn.size() >= 1 &&
+        data.nisn.size() <= 40 &&
+        data.studentName is string &&
+        data.studentName.size() <= 160 &&
+        data.teacherNip is string &&
+        data.teacherNip.size() <= 64 &&
+        data.teacherName is string &&
+        data.teacherName.size() <= 160 &&
+        data.noteText is string &&
+        data.noteText.size() >= 1 &&
+        data.noteText.size() <= 2000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128;
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Admin & School Collection Rules
+    // -------------------------------------------------------------------------
+
+    // Legacy UID allowlist: read-own only, never client-writable
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Shared admin email allowlist managed exclusively by bootstrapped admin
+    match /allowed_emails/{email} {
+      allow get: if isVerifiedUser() && isValidEmailId(email) && (
+        isBootstrappedAdmin() ||
+        (request.auth.token.email is string && request.auth.token.email.lower() == email)
+      );
+      allow list: if isBootstrappedAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidEmailId(email) &&
+        isValidAllowedEmail(incoming(), email) &&
+        isBootstrappedAdmin();
+      allow update: if false;
+      allow delete: if isValidEmailId(email) && isBootstrappedAdmin();
+    }
+
+    // Dedicated public logo document (get only, no list; admin-only writes)
+    match /school_config/logo {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn() && isValidSchoolLogo(incoming()) && isAdmin();
+      allow update: if isSignedIn() &&
+        isValidSchoolLogo(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'hasLogo', 'updatedAt', 'updatedBy']) &&
+        isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Non-secret school principal metadata (admin-only)
+    match /school_config/settings {
+      allow get: if isAdmin();
+      allow list: if false;
+      allow create: if isSignedIn() && isValidSchoolSettings(incoming()) && isAdmin();
+      allow update: if isSignedIn() &&
+        isValidSchoolSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['principalName', 'principalNip', 'updatedAt', 'updatedBy']) &&
+        isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Last cloud sync metadata (admin-only)
+    match /school_config/sync_meta {
+      allow get: if isAdmin();
+      allow list: if false;
+      allow create: if isSignedIn() && isValidSyncMeta(incoming()) && isAdmin();
+      allow update: if isSignedIn() &&
+        isValidSyncMeta(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'lastSyncedAt',
+          'lastSyncedBy',
+          'sourceOrigin',
+          'studentsCount',
+          'attendanceLogsCount',
+          'schedulesCount',
+          'sikaduAccountsCount',
+          'teacherNotesCount',
+          'hasLogo'
+        ]) &&
+        isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Student directory (contains parent phone PII — strictly admin-only RBAC)
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(studentId) &&
+        isValidStudent(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(studentId) &&
+        isValidStudent(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'nisn', 'name', 'className', 'phone', 'barcode', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // Weekday attendance schedule (admin-only RBAC)
+    match /schedules/{dayKey} {
+      allow get: if isValidId(dayKey) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(dayKey) &&
+        isValidSchedule(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(dayKey) &&
+        isValidSchedule(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'dayOfWeek', 'day', 'masuk', 'pulang', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(dayKey) && isAdmin();
+    }
+
+    // Attendance logs (admin-only RBAC)
+    match /attendance_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidAttendanceLog(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidAttendanceLog(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'attendanceDate',
+          'nisn',
+          'studentName',
+          'className',
+          'jamMasuk',
+          'statusMasuk',
+          'jamPulang',
+          'statusPulang',
+          'metode',
+          'statusWa',
+          'keterangan',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // SIKADU account metadata (strictly no password hashes or secrets; admin-only RBAC)
+    match /sikadu_accounts/{accountId} {
+      allow get: if isValidId(accountId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(accountId) &&
+        isValidSikaduAccount(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(accountId) &&
+        isValidSikaduAccount(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'role', 'username', 'name', 'className', 'subject', 'hasPassword', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(accountId) && isAdmin();
+    }
+
+    // Teacher observation notes (admin-only RBAC)
+    match /teacher_notes/{noteId} {
+      allow get: if isValidId(noteId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(noteId) &&
+        isValidTeacherNote(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(noteId) &&
+        isValidTeacherNote(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'noteDate',
+          'subject',
+          'className',
+          'nisn',
+          'studentName',
+          'teacherNip',
+          'teacherName',
+          'noteText',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(noteId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Owner-Isolated Personal Cloud Workspaces (any verified Google email)
+    // -------------------------------------------------------------------------
+    match /user_workspaces/{uid} {
+      allow read, write: if false;
+
+      match /config/logo {
+        allow get: if isWorkspaceOwner(uid);
+        allow list: if false;
+        allow create: if isWorkspaceOwner(uid) && isValidSchoolLogo(incoming());
+        allow update: if isWorkspaceOwner(uid) &&
+          isValidSchoolLogo(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'hasLogo', 'updatedAt', 'updatedBy']);
+        allow delete: if isWorkspaceOwner(uid);
+      }
+
+      match /config/settings {
+        allow get: if isWorkspaceOwner(uid);
+        allow list: if false;
+        allow create: if isWorkspaceOwner(uid) && isValidSchoolSettings(incoming());
+        allow update: if isWorkspaceOwner(uid) &&
+          isValidSchoolSettings(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['principalName', 'principalNip', 'updatedAt', 'updatedBy']);
+        allow delete: if isWorkspaceOwner(uid);
+      }
+
+      match /config/sync_meta {
+        allow get: if isWorkspaceOwner(uid);
+        allow list: if false;
+        allow create: if isWorkspaceOwner(uid) && isValidSyncMeta(incoming());
+        allow update: if isWorkspaceOwner(uid) &&
+          isValidSyncMeta(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastSyncedAt',
+            'lastSyncedBy',
+            'sourceOrigin',
+            'studentsCount',
+            'attendanceLogsCount',
+            'schedulesCount',
+            'sikaduAccountsCount',
+            'teacherNotesCount',
+            'hasLogo'
+          ]);
+        allow delete: if isWorkspaceOwner(uid);
+      }
+
+      match /students/{studentId} {
+        allow get: if isValidId(studentId) && isWorkspaceOwner(uid);
+        allow list: if isWorkspaceOwner(uid);
+        allow create: if isWorkspaceOwner(uid) &&
+          isValidId(studentId) &&
+          isValidStudent(incoming()) &&
+          incoming().ownerUid == request.auth.uid;
+        allow update: if isWorkspaceOwner(uid) &&
+          isValidId(studentId) &&
+          isValidStudent(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'nisn', 'name', 'className', 'phone', 'barcode', 'updatedAt'
+          ]);
+        allow delete: if isValidId(studentId) && isWorkspaceOwner(uid);
+      }
+
+      match /schedules/{dayKey} {
+        allow get: if isValidId(dayKey) && isWorkspaceOwner(uid);
+        allow list: if isWorkspaceOwner(uid);
+        allow create: if isWorkspaceOwner(uid) &&
+          isValidId(dayKey) &&
+          isValidSchedule(incoming()) &&
+          incoming().ownerUid == request.auth.uid;
+        allow update: if isWorkspaceOwner(uid) &&
+          isValidId(dayKey) &&
+          isValidSchedule(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'dayOfWeek', 'day', 'masuk', 'pulang', 'updatedAt'
+          ]);
+        allow delete: if isValidId(dayKey) && isWorkspaceOwner(uid);
+      }
+
+      match /attendance_logs/{logId} {
+        allow get: if isValidId(logId) && isWorkspaceOwner(uid);
+        allow list: if isWorkspaceOwner(uid);
+        allow create: if isWorkspaceOwner(uid) &&
+          isValidId(logId) &&
+          isValidAttendanceLog(incoming()) &&
+          incoming().ownerUid == request.auth.uid;
+        allow update: if isWorkspaceOwner(uid) &&
+          isValidId(logId) &&
+          isValidAttendanceLog(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'attendanceDate',
+            'nisn',
+            'studentName',
+            'className',
+            'jamMasuk',
+            'statusMasuk',
+            'jamPulang',
+            'statusPulang',
+            'metode',
+            'statusWa',
+            'keterangan',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(logId) && isWorkspaceOwner(uid);
+      }
+
+      match /sikadu_accounts/{accountId} {
+        allow get: if isValidId(accountId) && isWorkspaceOwner(uid);
+        allow list: if isWorkspaceOwner(uid);
+        allow create: if isWorkspaceOwner(uid) &&
+          isValidId(accountId) &&
+          isValidSikaduAccount(incoming()) &&
+          incoming().ownerUid == request.auth.uid;
+        allow update: if isWorkspaceOwner(uid) &&
+          isValidId(accountId) &&
+          isValidSikaduAccount(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'username', 'name', 'className', 'subject', 'hasPassword', 'updatedAt'
+          ]);
+        allow delete: if isValidId(accountId) && isWorkspaceOwner(uid);
+      }
+
+      match /teacher_notes/{noteId} {
+        allow get: if isValidId(noteId) && isWorkspaceOwner(uid);
+        allow list: if isWorkspaceOwner(uid);
+        allow create: if isWorkspaceOwner(uid) &&
+          isValidId(noteId) &&
+          isValidTeacherNote(incoming()) &&
+          incoming().ownerUid == request.auth.uid;
+        allow update: if isWorkspaceOwner(uid) &&
+          isValidId(noteId) &&
+          isValidTeacherNote(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'noteDate',
+            'subject',
+            'className',
+            'nisn',
+            'studentName',
+            'teacherNip',
+            'teacherName',
+            'noteText',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(noteId) && isWorkspaceOwner(uid);
+      }
+    }
+
+    // Connectivity probe path (always denied; client checks only offline errors)
+    match /test/{docId} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,764 @@
+/**
+ * SISTEM INFORMASI KELAS & PRESENSI AKADEMIK
+ * SMP NEGERI 1 NGAWEN
+ *
+ * File: Code.gs (Backend Application)
+ */
+
+var ALLOWED_ROLES = ["Admin", "Kepsek", "Wali", "Guru", "Siswa"];
+
+// -----------------------------------------------------------------------------
+// 1. ROUTING & WEB APP INITIALIZATION
+// -----------------------------------------------------------------------------
+function doGet() {
+  var template = HtmlService.createTemplateFromFile('Index');
+  template.logoBase64 = getLogoBase64();
+  return template
+    .evaluate()
+    .setTitle('Web Kelas - SMP Negeri 1 Ngawen')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function getLogoBase64() {
+  try {
+    var fileId = "1EkSC9EUfXvFIe-wV-M68WwBFNetE3iRo";
+    var file = DriveApp.getFileById(fileId);
+    var blob = file.getBlob();
+    var base64Data = Utilities.base64Encode(blob.getBytes());
+    var contentType = blob.getContentType();
+    return "data:" + contentType + ";base64," + base64Data;
+  } catch (e) {
+    return "https://drive.google.com/thumbnail?id=1EkSC9EUfXvFIe-wV-M68WwBFNetE3iRo&sz=s800";
+  }
+}
+
+function normalizeId(val) {
+  return val ? val.toString().trim().replace(/^'/, '') : "";
+}
+
+function isAllowedRole(role) {
+  return ALLOWED_ROLES.indexOf(role) !== -1;
+}
+
+// -----------------------------------------------------------------------------
+// 2. AUTHENTICATION SERVICE (Admin, Siswa, Guru, Wali, Kepsek)
+// -----------------------------------------------------------------------------
+function processLogin(username, password) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var cleanUser = normalizeId(username);
+  var cleanPass = password ? password.toString().trim() : "";
+
+  var sheetAdmin = ss.getSheetByName("Admin");
+  if (sheetAdmin) {
+    var dataAdmin = sheetAdmin.getDataRange().getValues();
+    for (var a = 1; a < dataAdmin.length; a++) {
+      if (!dataAdmin[a][0]) continue;
+      var userA = normalizeId(dataAdmin[a][0]);
+      var passA = dataAdmin[a][1] ? dataAdmin[a][1].toString().trim() : "";
+      if (userA === cleanUser && passA === cleanPass) {
+        return { success: true, role: "Admin", username: userA, nama: dataAdmin[a][2] };
+      }
+    }
+  }
+
+  var sheetSiswa = ss.getSheetByName("Siswa");
+  if (sheetSiswa) {
+    var dataSiswa = sheetSiswa.getDataRange().getValues();
+    for (var i = 1; i < dataSiswa.length; i++) {
+      if (!dataSiswa[i][0]) continue;
+      var user = normalizeId(dataSiswa[i][0]);
+      var pass = dataSiswa[i][1] ? dataSiswa[i][1].toString().trim() : "";
+      if (user === cleanUser && pass === cleanPass) {
+        return { success: true, role: "Siswa", username: user, nama: dataSiswa[i][2], kelas: dataSiswa[i][3] };
+      }
+    }
+  }
+
+  var sheetGuru = ss.getSheetByName("Guru");
+  if (sheetGuru) {
+    var dataGuru = sheetGuru.getDataRange().getValues();
+    for (var j = 1; j < dataGuru.length; j++) {
+      if (!dataGuru[j][0]) continue;
+      var userG = normalizeId(dataGuru[j][0]);
+      var passG = dataGuru[j][1] ? dataGuru[j][1].toString().trim() : "";
+      if (userG === cleanUser && passG === cleanPass) {
+        return { success: true, role: "Guru", username: userG, nama: dataGuru[j][2], mapel: dataGuru[j][3] };
+      }
+    }
+  }
+
+  var sheetWali = ss.getSheetByName("Wali");
+  if (sheetWali) {
+    var dataWali = sheetWali.getDataRange().getValues();
+    for (var k = 1; k < dataWali.length; k++) {
+      if (!dataWali[k][0]) continue;
+      var userW = normalizeId(dataWali[k][0]);
+      var passW = dataWali[k][1] ? dataWali[k][1].toString().trim() : "";
+      if (userW === cleanUser && passW === cleanPass) {
+        return { success: true, role: "Wali", username: userW, nama: dataWali[k][2], kelas: dataWali[k][3] };
+      }
+    }
+  }
+
+  var sheetKepsek = ss.getSheetByName("Kepsek");
+  if (sheetKepsek) {
+    var dataKepsek = sheetKepsek.getDataRange().getValues();
+    for (var l = 1; l < dataKepsek.length; l++) {
+      if (!dataKepsek[l][0]) continue;
+      var userK = normalizeId(dataKepsek[l][0]);
+      var passK = dataKepsek[l][1] ? dataKepsek[l][1].toString().trim() : "";
+      if (userK === cleanUser && passK === cleanPass) {
+        return { success: true, role: "Kepsek", username: userK, nama: dataKepsek[l][2] };
+      }
+    }
+  }
+
+  return { success: false, message: "Username atau Password tidak ditemukan!" };
+}
+
+// -----------------------------------------------------------------------------
+// 3. HELPER DATA SERVICES & LOOKUPS
+// -----------------------------------------------------------------------------
+function getListKelas() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetSiswa = ss.getSheetByName("Siswa");
+  if (!sheetSiswa) return [];
+
+  var data = sheetSiswa.getDataRange().getValues();
+  var kelasSet = {};
+
+  for (var i = 1; i < data.length; i++) {
+    var kelas = data[i][3];
+    if (kelas) {
+      kelasSet[kelas.toString().trim()] = true;
+    }
+  }
+  return Object.keys(kelasSet).sort();
+}
+
+function getSiswaByKelas(kelas) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Siswa");
+  if (!sheet) return [];
+
+  var data = sheet.getDataRange().getValues();
+  var result = [];
+  var targetKelas = kelas ? kelas.toString().trim() : "";
+
+  for (var i = 1; i < data.length; i++) {
+    if (data[i][3] && data[i][3].toString().trim() === targetKelas) {
+      result.push({ nisn: normalizeId(data[i][0]), nama: data[i][2] });
+    }
+  }
+  return result;
+}
+
+function getPetaNamaSiswa() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Siswa");
+  var peta = {};
+  if (!sheet) return peta;
+  var data = sheet.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    if (data[i][0]) {
+      var nisn = normalizeId(data[i][0]);
+      peta[nisn] = { nama: data[i][2], kelas: data[i][3] ? data[i][3].toString().trim() : "-" };
+    }
+  }
+  return peta;
+}
+
+function getPetaNamaGuru() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Guru");
+  var peta = {};
+  if (!sheet) return peta;
+  var data = sheet.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    if (data[i][0]) {
+      var nip = normalizeId(data[i][0]);
+      peta[nip] = data[i][2];
+    }
+  }
+  return peta;
+}
+
+// -----------------------------------------------------------------------------
+// 4. ACTION SERVICES (GURU & WALI KELAS)
+// -----------------------------------------------------------------------------
+function simpanCatatanGuru(form) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Catatan_Guru");
+  if (!sheet) {
+    sheet = ss.insertSheet("Catatan_Guru");
+    sheet.appendRow(["Tanggal", "Mapel", "Kelas", "NISN", "Catatan", "NIP_Guru"]);
+  }
+
+  var nisnString = "'" + normalizeId(form.nisn);
+  var nipGuru = normalizeId(form.nipGuru);
+  var tglSimpan = form.tanggal ? new Date(form.tanggal) : new Date();
+
+  sheet.appendRow([tglSimpan, form.mapel, form.kelas, nisnString, form.catatan, nipGuru]);
+  return "Catatan perilaku berhasil disimpan!";
+}
+
+function simpanCatatanMassalGuru(dataArray, tanggalInput) {
+  if (!dataArray || dataArray.length === 0) return "Data catatan kosong!";
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Catatan_Guru");
+  if (!sheet) {
+    sheet = ss.insertSheet("Catatan_Guru");
+    sheet.appendRow(["Tanggal", "Mapel", "Kelas", "NISN", "Catatan", "NIP_Guru"]);
+  }
+
+  var tanggalSimpan = tanggalInput ? new Date(tanggalInput) : new Date();
+  var count = 0;
+
+  for (var i = 0; i < dataArray.length; i++) {
+    var item = dataArray[i];
+    if (item.catatan && item.catatan.trim() !== "") {
+      var nisnString = "'" + normalizeId(item.nisn);
+      sheet.appendRow([tanggalSimpan, item.mapel, item.kelas, nisnString, item.catatan, normalizeId(item.nipGuru)]);
+      count++;
+    }
+  }
+
+  if (count === 0) return "Tidak ada catatan yang diisi untuk disimpan!";
+  return count + " catatan siswa berhasil disimpan secara massal!";
+}
+
+function simpanKehadiranMassal(dataArray, tanggalInput) {
+  if (!dataArray || dataArray.length === 0) return "Data presensi kosong!";
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Kehadiran");
+  if (!sheet) {
+    sheet = ss.insertSheet("Kehadiran");
+    sheet.appendRow(["Tanggal", "Kelas", "NISN", "Status", "Keterangan"]);
+  }
+
+  var kelasTarget = dataArray[0].kelas.toString().trim();
+  var targetDate = tanggalInput ? new Date(tanggalInput) : new Date();
+  var targetDateStr = targetDate.toDateString();
+
+  var data = sheet.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    if (!data[i][0]) continue;
+    var rowDate = new Date(data[i][0]).toDateString();
+    var rowKelas = data[i][1] ? data[i][1].toString().trim() : "";
+
+    if (rowDate === targetDateStr && rowKelas === kelasTarget) {
+      return "Gagal: Presensi untuk kelas " + kelasTarget + " pada tanggal " + targetDate.toLocaleDateString('id-ID') + " sudah pernah disimpan!";
+    }
+  }
+
+  for (var j = 0; j < dataArray.length; j++) {
+    var item = dataArray[j];
+    var nisnString = "'" + normalizeId(item.nisn);
+    sheet.appendRow([targetDate, item.kelas, nisnString, item.status, item.keterangan]);
+  }
+
+  return "Presensi kelas untuk tanggal " + targetDate.toLocaleDateString('id-ID') + " berhasil disimpan!";
+}
+
+// -----------------------------------------------------------------------------
+// 5. REPORTING & REKAPITULASI SERVICES
+// -----------------------------------------------------------------------------
+function getDataSiswa(nisn) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var cleanNisn = normalizeId(nisn);
+  var petaGuru = getPetaNamaGuru();
+
+  var sheetCatatan = ss.getSheetByName("Catatan_Guru");
+  var listCatatan = [];
+  if (sheetCatatan) {
+    var dataCatatan = sheetCatatan.getDataRange().getValues();
+    for (var i = 1; i < dataCatatan.length; i++) {
+      if (!dataCatatan[i][0]) continue;
+      var rowNisn = normalizeId(dataCatatan[i][3]);
+      if (rowNisn === cleanNisn) {
+        var nipGuru = normalizeId(dataCatatan[i][5]);
+        var namaGuru = petaGuru[nipGuru] || "Guru Mapel";
+        listCatatan.push({
+          tanggal: new Date(dataCatatan[i][0]).toLocaleDateString('id-ID'),
+          mapel: dataCatatan[i][1],
+          namaGuru: namaGuru,
+          catatan: dataCatatan[i][4]
+        });
+      }
+    }
+  }
+
+  var sheetHadir = ss.getSheetByName("Kehadiran");
+  var listHadir = [];
+  if (sheetHadir) {
+    var dataHadir = sheetHadir.getDataRange().getValues();
+    for (var j = 1; j < dataHadir.length; j++) {
+      if (!dataHadir[j][0]) continue;
+      var rowNisnH = normalizeId(dataHadir[j][2]);
+      if (rowNisnH === cleanNisn) {
+        listHadir.push({
+          tanggal: new Date(dataHadir[j][0]).toLocaleDateString('id-ID'),
+          status: dataHadir[j][3],
+          keterangan: dataHadir[j][4]
+        });
+      }
+    }
+  }
+
+  return { catatan: listCatatan, kehadiran: listHadir };
+}
+
+function getLaporanWaliKelas(kelas) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetHadir = ss.getSheetByName("Kehadiran");
+  var dataHadir = sheetHadir ? sheetHadir.getDataRange().getValues() : [];
+
+  var sheetSiswa = ss.getSheetByName("Siswa");
+  var dataSiswa = sheetSiswa ? sheetSiswa.getDataRange().getValues() : [];
+
+  var sheetCatatan = ss.getSheetByName("Catatan_Guru");
+  var dataCatatan = sheetCatatan ? sheetCatatan.getDataRange().getValues() : [];
+
+  var targetKelas = kelas ? kelas.toString().trim() : "";
+  var rekap = [];
+
+  for (var i = 1; i < dataSiswa.length; i++) {
+    if (dataSiswa[i][3] && dataSiswa[i][3].toString().trim() === targetKelas) {
+      var nisn = normalizeId(dataSiswa[i][0]);
+      var nama = dataSiswa[i][2];
+
+      var h = 0, i_c = 0, s = 0, a = 0;
+      for (var j = 1; j < dataHadir.length; j++) {
+        if (!dataHadir[j][0]) continue;
+        var hKelas = dataHadir[j][1] ? dataHadir[j][1].toString().trim() : "";
+        var hNisn = normalizeId(dataHadir[j][2]);
+        if (hKelas === targetKelas && hNisn === nisn) {
+          var st = dataHadir[j][3];
+          if (st === 'H') h++;
+          else if (st === 'I') i_c++;
+          else if (st === 'S') s++;
+          else if (st === 'A') a++;
+        }
+      }
+
+      var listCatatanSiswa = [];
+      for (var k = 1; k < dataCatatan.length; k++) {
+        if (!dataCatatan[k][0]) continue;
+        var cNisn = normalizeId(dataCatatan[k][3]);
+        if (cNisn === nisn) {
+          var tglC = new Date(dataCatatan[k][0]).toLocaleDateString('id-ID');
+          listCatatanSiswa.push("(" + tglC + ") [" + dataCatatan[k][1] + "]: " + dataCatatan[k][4]);
+        }
+      }
+
+      rekap.push({
+        nisn: nisn,
+        nama: nama,
+        h: h, i: i_c, s: s, a: a,
+        catatanGuru: listCatatanSiswa.join(" | ") || "-"
+      });
+    }
+  }
+  return rekap;
+}
+
+function getRekapGlobalKepsek() {
+  var kelases = getListKelas();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetHadir = ss.getSheetByName("Kehadiran");
+  if (!sheetHadir) return [];
+
+  var dataHadir = sheetHadir.getDataRange().getValues();
+
+  return kelases.map(function(k) {
+    var h = 0, i = 0, sCount = 0, a = 0, total = 0;
+    for (var idx = 1; idx < dataHadir.length; idx++) {
+      if (!dataHadir[idx][0]) continue;
+      if (dataHadir[idx][1] && dataHadir[idx][1].toString().trim() === k.toString().trim()) {
+        var st = dataHadir[idx][3];
+        if (st === 'H') h++;
+        else if (st === 'I') i++;
+        else if (st === 'S') sCount++;
+        else if (st === 'A') a++;
+        total++;
+      }
+    }
+    return { kelas: k, h: h, i: i, s: sCount, a: a, total: total };
+  });
+}
+
+// -----------------------------------------------------------------------------
+// 6. ADMIN MANAGEMENT SERVICES
+// -----------------------------------------------------------------------------
+function adminGetAkunByRole(role) {
+  if (!isAllowedRole(role)) return [];
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(role);
+  if (!sheet) return [];
+
+  var data = sheet.getDataRange().getValues();
+  var result = [];
+
+  for (var i = 1; i < data.length; i++) {
+    if (!data[i][0]) continue;
+    var username = normalizeId(data[i][0]);
+    var password = data[i][1] ? data[i][1].toString().trim() : "";
+    var nama = data[i][2];
+    var detail = "-";
+    var kelas = "";
+    var mapel = "";
+
+    if (role === "Siswa") {
+      kelas = data[i][3] ? data[i][3].toString().trim() : "";
+      detail = "Kelas: " + kelas;
+    } else if (role === "Guru") {
+      mapel = data[i][3] ? data[i][3].toString().trim() : "";
+      detail = "Mapel: " + mapel;
+    } else if (role === "Wali") {
+      kelas = data[i][3] ? data[i][3].toString().trim() : "";
+      detail = "Kelas Binaan: " + kelas;
+    } else {
+      detail = role;
+    }
+
+    result.push({
+      username: username,
+      password: password,
+      nama: nama,
+      detail: detail,
+      kelas: kelas,
+      mapel: mapel
+    });
+  }
+  return result;
+}
+
+function adminTambahAkun(dataAkun) {
+  var role = dataAkun.role;
+  if (!isAllowedRole(role)) return "Role tidak valid!";
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(role);
+  if (!sheet) return "Sheet '" + role + "' tidak ditemukan!";
+
+  var cleanUser = normalizeId(dataAkun.username);
+  var cleanPass = dataAkun.password ? dataAkun.password.toString().trim() : "";
+  var nama = dataAkun.nama ? dataAkun.nama.toString().trim() : "";
+  var kelas = dataAkun.kelas ? dataAkun.kelas.toString().trim() : "";
+  var mapel = dataAkun.mapel ? dataAkun.mapel.toString().trim() : "";
+
+  var data = sheet.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    if (normalizeId(data[i][0]) === cleanUser) {
+      return "Gagal: Username/NISN/NIP tersebut sudah terdaftar!";
+    }
+  }
+
+  var userString = "'" + cleanUser;
+  if (role === "Admin" || role === "Kepsek") {
+    sheet.appendRow([userString, cleanPass, nama]);
+  } else if (role === "Siswa" || role === "Wali") {
+    sheet.appendRow([userString, cleanPass, nama, kelas]);
+  } else if (role === "Guru") {
+    sheet.appendRow([userString, cleanPass, nama, mapel]);
+  }
+
+  return "Akun " + role + " berhasil ditambahkan!";
+}
+
+function adminImportAkun(role, dataArray) {
+  if (!isAllowedRole(role)) {
+    return "Gagal: Role akun tidak valid!";
+  }
+  if (!dataArray || dataArray.length === 0) {
+    return "Gagal: File Excel kosong atau format tidak sesuai!";
+  }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(role);
+  if (!sheet) {
+    sheet = ss.insertSheet(role);
+    if (role === "Siswa") sheet.appendRow(["NISN", "Password", "Nama", "Kelas"]);
+    else if (role === "Guru") sheet.appendRow(["NIP", "Password", "Nama", "Mapel"]);
+    else if (role === "Wali") sheet.appendRow(["NIP", "Password", "Nama", "Kelas"]);
+    else sheet.appendRow(["Username", "Password", "Nama"]);
+  }
+
+  var existingData = sheet.getDataRange().getValues();
+  var existingSet = {};
+  for (var i = 1; i < existingData.length; i++) {
+    var u = normalizeId(existingData[i][0]);
+    if (u) existingSet[u] = true;
+  }
+
+  var addedCount = 0;
+  var skipCount = 0;
+  var newRows = [];
+
+  for (var j = 0; j < dataArray.length; j++) {
+    var row = dataArray[j];
+    var username = normalizeId(row.username);
+    var password = row.password ? row.password.toString().trim() : "123456";
+    var nama = row.nama ? row.nama.toString().trim() : "";
+    var extra = row.extra ? row.extra.toString().trim() : "";
+
+    if (!username || !nama || existingSet[username]) {
+      skipCount++;
+      continue;
+    }
+
+    existingSet[username] = true;
+    var userString = "'" + username;
+
+    if (role === "Admin" || role === "Kepsek") {
+      newRows.push([userString, password, nama]);
+    } else {
+      newRows.push([userString, password, nama, extra]);
+    }
+    addedCount++;
+  }
+
+  if (newRows.length > 0) {
+    var startRow = sheet.getLastRow() + 1;
+    var numCols = (role === "Admin" || role === "Kepsek") ? 3 : 4;
+    sheet.getRange(startRow, 1, newRows.length, numCols).setValues(newRows);
+  }
+
+  return "Import selesai! " + addedCount + " akun " + role + " berhasil ditambahkan (" + skipCount + " dilewati karena duplikat/kosong).";
+}
+
+function adminEditAkun(dataAkun) {
+  var role = dataAkun.role;
+  if (!isAllowedRole(role)) return "Role tidak valid!";
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(role);
+  if (!sheet) return "Sheet '" + role + "' tidak ditemukan!";
+
+  var cleanUser = dataAkun.usernameLama ? normalizeId(dataAkun.usernameLama) : normalizeId(dataAkun.username);
+  var newUsername = dataAkun.usernameBaru ? normalizeId(dataAkun.usernameBaru) : cleanUser;
+  var nama = dataAkun.nama;
+  var newPass = dataAkun.password ? dataAkun.password.toString().trim() : "";
+  var kelas = dataAkun.kelas ? dataAkun.kelas.toString().trim() : "";
+  var mapel = dataAkun.mapel ? dataAkun.mapel.toString().trim() : "";
+
+  var data = sheet.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    if (normalizeId(data[i][0]) === cleanUser) {
+      var rowNum = i + 1;
+      sheet.getRange(rowNum, 1).setValue("'" + newUsername);
+      sheet.getRange(rowNum, 3).setValue(nama);
+      if (newPass !== "") {
+        sheet.getRange(rowNum, 2).setValue(newPass);
+      }
+      if (role === "Siswa" || role === "Wali") {
+        sheet.getRange(rowNum, 4).setValue(kelas);
+      } else if (role === "Guru") {
+        sheet.getRange(rowNum, 4).setValue(mapel);
+      }
+      return "Data akun " + role + " berhasil diperbarui!";
+    }
+  }
+
+  return "Akun tidak ditemukan.";
+}
+
+function adminHapusAkun(username, role) {
+  if (!isAllowedRole(role)) return "Role tidak valid!";
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(role);
+  if (!sheet) return "Sheet '" + role + "' tidak ditemukan!";
+
+  var cleanUser = normalizeId(username);
+  var data = sheet.getDataRange().getValues();
+
+  for (var i = 1; i < data.length; i++) {
+    if (normalizeId(data[i][0]) === cleanUser) {
+      sheet.deleteRow(i + 1);
+      return "Akun berhasil dihapus dari sistem!";
+    }
+  }
+
+  return "Akun tidak ditemukan.";
+}
+
+function adminGetListCatatan() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Catatan_Guru");
+  if (!sheet) return [];
+
+  var petaNama = getPetaNamaSiswa();
+  var petaGuru = getPetaNamaGuru();
+  var data = sheet.getDataRange().getValues();
+  var result = [];
+
+  for (var i = 1; i < data.length; i++) {
+    if (data[i][0] !== "") {
+      var nisn = normalizeId(data[i][3]);
+      var nipGuru = normalizeId(data[i][5]);
+      var infoSiswa = petaNama[nisn] || { nama: "Siswa Tidak Ditemukan", kelas: "-" };
+      var namaGuru = petaGuru[nipGuru] || "Guru Mapel";
+
+      var rawDate = new Date(data[i][0]);
+      var validDate = !isNaN(rawDate.getTime());
+      var dateStringFormatted = validDate ? Utilities.formatDate(rawDate, Session.getScriptTimeZone(), "yyyy-MM-dd") : "";
+
+      result.push({
+        rowIndex: i + 1,
+        id: i + 1,
+        rawDate: dateStringFormatted,
+        tanggal: validDate ? rawDate.toLocaleDateString('id-ID') : "-",
+        mapel: data[i][1],
+        kelas: data[i][2] || infoSiswa.kelas,
+        nisn: nisn,
+        nama: infoSiswa.nama,
+        namaSiswa: infoSiswa.nama,
+        namaGuru: namaGuru,
+        catatan: data[i][4]
+      });
+    }
+  }
+
+  return result.reverse();
+}
+
+function adminUpdateCatatan(rowIndex, newCatatan) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Catatan_Guru");
+  if (!sheet) return "Sheet Catatan_Guru tidak ditemukan.";
+
+  var rowNum = parseInt(rowIndex, 10);
+  if (isNaN(rowNum) || rowNum < 2 || rowNum > sheet.getLastRow()) return "ID Baris tidak valid.";
+
+  sheet.getRange(rowNum, 5).setValue(newCatatan);
+  return "Catatan berhasil diperbarui.";
+}
+
+function adminDeleteCatatan(rowIndex) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Catatan_Guru");
+  if (!sheet) return "Sheet Catatan_Guru tidak ditemukan.";
+
+  var rowNum = parseInt(rowIndex, 10);
+  if (isNaN(rowNum) || rowNum < 2 || rowNum > sheet.getLastRow()) return "ID Baris tidak valid.";
+
+  sheet.deleteRow(rowNum);
+  return "Catatan berhasil dihapus.";
+}
+
+function adminGetListKehadiran() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Kehadiran");
+  if (!sheet) return [];
+
+  var petaNama = getPetaNamaSiswa();
+  var data = sheet.getDataRange().getValues();
+  var result = [];
+
+  for (var i = 1; i < data.length; i++) {
+    if (data[i][0] !== "") {
+      var nisn = normalizeId(data[i][2]);
+      var infoSiswa = petaNama[nisn] || { nama: "Siswa Tidak Ditemukan", kelas: "-" };
+      var kelasHadir = data[i][1] ? data[i][1].toString().trim() : infoSiswa.kelas;
+
+      var rawDate = new Date(data[i][0]);
+      var validDate = !isNaN(rawDate.getTime());
+      var dateStringFormatted = validDate ? Utilities.formatDate(rawDate, Session.getScriptTimeZone(), "yyyy-MM-dd") : "";
+
+      result.push({
+        rowIndex: i + 1,
+        id: i + 1,
+        rawDate: dateStringFormatted,
+        tanggal: validDate ? rawDate.toLocaleDateString('id-ID') : "-",
+        kelas: kelasHadir,
+        nisn: nisn,
+        namaSiswa: infoSiswa.nama,
+        nama: infoSiswa.nama,
+        status: data[i][3],
+        keterangan: data[i][4]
+      });
+    }
+  }
+
+  return result.reverse();
+}
+
+function adminUpdateKehadiran(rowIndex, status, keterangan) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Kehadiran");
+  if (!sheet) return "Sheet Kehadiran tidak ditemukan.";
+
+  var rowNum = parseInt(rowIndex, 10);
+  if (isNaN(rowNum) || rowNum < 2 || rowNum > sheet.getLastRow()) return "ID Baris tidak valid.";
+
+  sheet.getRange(rowNum, 4).setValue(status);
+  sheet.getRange(rowNum, 5).setValue(keterangan);
+  return "Data kehadiran berhasil diperbarui.";
+}
+
+function adminDeleteKehadiran(rowIndex) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Kehadiran");
+  if (!sheet) return "Sheet Kehadiran tidak ditemukan.";
+
+  var rowNum = parseInt(rowIndex, 10);
+  if (isNaN(rowNum) || rowNum < 2 || rowNum > sheet.getLastRow()) return "ID Baris tidak valid.";
+
+  sheet.deleteRow(rowNum);
+  return "Data kehadiran berhasil dihapus.";
+}
+
+function adminGetListWaliKelas() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Wali");
+  if (!sheet) return [];
+
+  var data = sheet.getDataRange().getValues();
+  var result = [];
+
+  for (var i = 1; i < data.length; i++) {
+    if (data[i][0] !== "") {
+      result.push({
+        nip: normalizeId(data[i][0]),
+        password: data[i][1] ? data[i][1].toString().trim() : "",
+        namaGuru: data[i][2],
+        kelas: data[i][3] || "-"
+      });
+    }
+  }
+  return result;
+}
+
+function adminSaveWaliKelas(nip, password, nama, kelas) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Wali");
+  if (!sheet) return "Sheet 'Wali' tidak ditemukan!";
+
+  var data = sheet.getDataRange().getValues();
+  var updated = false;
+  var cleanNip = normalizeId(nip);
+
+  for (var i = 1; i < data.length; i++) {
+    if (normalizeId(data[i][0]) === cleanNip) {
+      var rowNum = i + 1;
+      if (password) sheet.getRange(rowNum, 2).setValue(password.toString().trim());
+      sheet.getRange(rowNum, 3).setValue(nama);
+      sheet.getRange(rowNum, 4).setValue(kelas);
+      updated = true;
+      break;
+    }
+  }
+
+  if (!updated) {
+    sheet.appendRow(["'" + cleanNip, password || "123456", nama, kelas]);
+    return "Wali kelas baru berhasil ditambahkan!";
+  }
+
+  return "Penugasan Wali Kelas berhasil diperbarui!";
+}
+
+function adminSimpanWaliKelas(nip, password, nama, kelas) {
+  return adminSaveWaliKelas(nip, password, nama, kelas);
+}

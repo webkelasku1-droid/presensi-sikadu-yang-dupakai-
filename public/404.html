@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mengarahkan... - SMP Negeri 1 Ngawen</title>
+    <script>
+      (function () {
+        var loc = window.location;
+        var rawPath = loc.pathname || '/';
+        var isGithubPages = loc.hostname.toLowerCase().endsWith('.github.io');
+        var segments = rawPath.split('/').filter(Boolean);
+        var base = '';
+        var subSegments = segments;
+
+        if (isGithubPages && segments.length > 0) {
+          base = '/' + segments[0];
+          subSegments = segments.slice(1);
+        }
+
+        var subPath = '/' + subSegments.join('/');
+        var lower = subPath.toLowerCase().replace(/\/+$/, '') || '/';
+        var targetPage = 'index.html';
+
+        if (lower === '/sikadu' || lower === '/sikadu.html' || lower.indexOf('/sikadu/') === 0) {
+          targetPage = 'sikadu.html';
+        } else if (
+          lower === '/admin-utama' ||
+          lower === '/admin-utama.html' ||
+          lower.indexOf('/admin-utama/') === 0
+        ) {
+          targetPage = 'admin-utama.html';
+        }
+
+        var cleanSubPath = lower.replace(/\.html$/i, '') || '/';
+        var params = new URLSearchParams(loc.search || '');
+        if (cleanSubPath !== '/' && cleanSubPath !== '/index') {
+          params.set('p', cleanSubPath);
+        }
+        var query = params.toString();
+        var nextUrl =
+          loc.origin + base + '/' + targetPage + (query ? '?' + query : '') + (loc.hash || '');
+        loc.replace(nextUrl);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

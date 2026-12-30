@@ -1,0 +1,6 @@
+{
+  "name": "Sistem Presensi Siswa - SMP Negeri 1 Ngawen",
+  "description": "Sistem presensi siswa berbasis QR/Barcode dengan penyimpanan MySQL, rekap kehadiran, cetak kartu siswa, dan notifikasi WhatsApp otomatis.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

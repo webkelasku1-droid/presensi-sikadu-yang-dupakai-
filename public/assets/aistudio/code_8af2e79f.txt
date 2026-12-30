@@ -1,0 +1,889 @@
+// =========================================================================
+// KONFIGURASI WHATSAPP GATEWAY (FONNTE) & PENYIMPANAN PERMANEN
+// =========================================================================
+const FONNTE_TOKEN = "TOKEN_FONNTE_ANDA_DI_SINI";
+const SCHOOL_LOGO_PROP_KEY = "SCHOOL_LOGO_DATA";
+
+function getFonnteToken_() {
+  const propToken = PropertiesService.getScriptProperties().getProperty("FONNTE_TOKEN");
+  if (propToken && propToken.trim() !== "") {
+    return propToken.trim();
+  }
+  return (FONNTE_TOKEN || "").trim();
+}
+
+// Ambil Token Fonnte untuk panel Admin
+function getFonnteConfig(pin) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  const propToken = PropertiesService.getScriptProperties().getProperty("FONNTE_TOKEN");
+  const activeToken = getFonnteToken_();
+
+  return {
+    success: true,
+    token: activeToken === "TOKEN_FONNTE_ANDA_DI_SINI" ? "" : activeToken,
+    hasSavedToken: Boolean(propToken && propToken.trim() !== "")
+  };
+}
+
+// Simpan Token Fonnte baru dari Dasbor Admin
+function saveFonnteConfig(pin, newToken) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  const cleanToken = newToken ? newToken.toString().trim() : "";
+  if (!cleanToken) {
+    PropertiesService.getScriptProperties().deleteProperty("FONNTE_TOKEN");
+    return { success: true, message: "Token Fonnte di Script Properties dikosongkan!" };
+  }
+
+  PropertiesService.getScriptProperties().setProperty("FONNTE_TOKEN", cleanToken);
+  return { success: true, message: "Token Fonnte berhasil disimpan!" };
+}
+
+// Ambil Logo Sekolah secara publik (untuk header & kartu presensi)
+function getSchoolLogo() {
+  try {
+    const logoData = PropertiesService.getScriptProperties().getProperty(SCHOOL_LOGO_PROP_KEY);
+    return {
+      success: true,
+      logoData: logoData && logoData.trim() !== "" ? logoData : null
+    };
+  } catch (e) {
+    return { success: false, logoData: null, message: e.toString() };
+  }
+}
+
+// Simpan atau reset Logo Sekolah secara permanen (khusus Admin)
+function saveSchoolLogo(pin, logoDataUrl) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  const props = PropertiesService.getScriptProperties();
+  if (!logoDataUrl || logoDataUrl.toString().trim() === "") {
+    props.deleteProperty(SCHOOL_LOGO_PROP_KEY);
+    return { success: true, logoData: null, message: "Logo dikembalikan ke default 'LOGO' secara permanen!" };
+  }
+
+  const cleanData = logoDataUrl.toString().trim();
+  if (cleanData.length > 480000) {
+    return { success: false, message: "Ukuran gambar logo terlalu besar. Gunakan gambar di bawah ~350 KB." };
+  }
+
+  props.setProperty(SCHOOL_LOGO_PROP_KEY, cleanData);
+  return { success: true, logoData: cleanData, message: "Logo baru berhasil disimpan secara permanen!" };
+}
+
+// Memastikan nilai NISN/Barcode/Nomor tidak kehilangan leading zero (0 di depan) di Spreadsheet
+function toTextSheetValue(val) {
+  const str = val === null || val === undefined ? "" : val.toString().trim();
+  if (!str) return "";
+  return "'" + str;
+}
+
+function normalizeIdString(val) {
+  if (val === null || val === undefined) return "";
+  return val.toString().replace(/^'+/, "").trim();
+}
+
+function getExpectedLogHeaders_() {
+  return [
+    'Timestamp',
+    'Tanggal',
+    'Jam Masuk',
+    'Status Masuk',
+    'Jam Pulang',
+    'Status Pulang',
+    'NISN',
+    'Nama',
+    'Kelas',
+    'Metode',
+    'Status WA',
+    'Keterangan'
+  ];
+}
+
+function ensureLogSheet_(ss) {
+  const expectedHeaders = getExpectedLogHeaders_();
+  let logSheet = ss.getSheetByName('LogPresensi') || ss.getSheetByName('Presensi');
+  if (!logSheet) {
+    logSheet = ss.insertSheet('LogPresensi');
+    logSheet.appendRow(expectedHeaders);
+  } else if (logSheet.getLastRow() === 0) {
+    logSheet.appendRow(expectedHeaders);
+  } else {
+    const currentHeaderCols = logSheet.getLastColumn();
+    const thirdColHeader = logSheet.getRange(1, 3).getValue().toString().trim();
+    const twelfthColHeader = currentHeaderCols >= 12 ? logSheet.getRange(1, 12).getValue().toString().trim() : "";
+    if (currentHeaderCols < 12 || thirdColHeader === 'Jam' || !twelfthColHeader) {
+      logSheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+    }
+  }
+  return logSheet;
+}
+
+function doGet() {
+  return HtmlService.createTemplateFromFile('index')
+    .evaluate()
+    .setTitle('Sistem Presensi Siswa Online - SMP Negeri 1 Ngawen')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+// 1. Verifikasi PIN Admin
+function verifyPin(pinInput) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const settingSheet = ss.getSheetByName('Setting');
+  
+  if (!settingSheet) {
+    return { success: false, message: "Sheet 'Setting' tidak ditemukan!" };
+  }
+  
+  const adminPin = normalizeIdString(settingSheet.getRange("B2").getValue());
+  
+  if (normalizeIdString(pinInput) === adminPin) {
+    return { success: true };
+  } else {
+    return { success: false, message: "PIN Admin Salah!" };
+  }
+}
+
+// 2. Ambil Pengaturan Jam (Senin - Sabtu) & PIN untuk Admin Panel
+function getSettings(pin) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const settingSheet = ss.getSheetByName('Setting');
+  
+  const pinAdmin = normalizeIdString(settingSheet.getRange("B2").getValue());
+
+  const formatTimeVal = (val) => {
+    if (!val) return "07:00";
+    if (val instanceof Date) {
+      return Utilities.formatDate(val, ss.getSpreadsheetTimeZone(), "HH:mm");
+    }
+    let str = val.toString().trim();
+    return str.length >= 5 ? str.substring(0, 5) : str;
+  };
+
+  const daysConfig = [];
+  const dayNames = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+  
+  for (let i = 0; i < 6; i++) {
+    const row = 3 + i;
+    const masukVal = settingSheet.getRange(row, 2).getValue();
+    const pulangVal = settingSheet.getRange(row, 3).getValue();
+    
+    daysConfig.push({
+      day: dayNames[i],
+      masuk: formatTimeVal(masukVal),
+      pulang: formatTimeVal(pulangVal)
+    });
+  }
+
+  return {
+    success: true,
+    pin: pinAdmin,
+    schedule: daysConfig
+  };
+}
+
+// 3. Simpan Pengaturan Jam Harian (Senin - Sabtu) & PIN Baru
+function updateSettings(pin, scheduleData, newPin) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const settingSheet = ss.getSheetByName('Setting');
+  if (!settingSheet) return { success: false, message: "Sheet Setting tidak ditemukan!" };
+
+  if (newPin) {
+    const pinCell = settingSheet.getRange("B2");
+    pinCell.setNumberFormat("@");
+    pinCell.setValue(toTextSheetValue(newPin));
+  }
+
+  if (scheduleData && Array.isArray(scheduleData)) {
+    for (let i = 0; i < scheduleData.length; i++) {
+      const row = 3 + i;
+      settingSheet.getRange(row, 2).setValue(scheduleData[i].masuk);
+      settingSheet.getRange(row, 3).setValue(scheduleData[i].pulang);
+    }
+  }
+
+  return { success: true, message: "Pengaturan jadwal jam berhasil disimpan!" };
+}
+
+// 4. Ambil Data Siswa untuk Manajemen Admin & Cetak Kartu
+function getStudents(pin) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return [];
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const studentSheet = ss.getSheetByName('Siswa');
+  if (!studentSheet) return [];
+
+  const data = studentSheet.getDataRange().getValues();
+  const students = [];
+
+  for (let i = 1; i < data.length; i++) {
+    const nisnVal = normalizeIdString(data[i][0]);
+    if (nisnVal) {
+      const barcodeVal = normalizeIdString(data[i][4]) || nisnVal;
+      students.push({
+        rowIndex: i + 1,
+        id: nisnVal,
+        name: data[i][1] ? data[i][1].toString().trim() : "",
+        class: data[i][2] ? data[i][2].toString().trim() : "",
+        phone: data[i][3] ? normalizeIdString(data[i][3]) : "",
+        barcode: barcodeVal
+      });
+    }
+  }
+  return students;
+}
+
+// 5. Tambah / Edit Data Siswa (Menjaga NISN, No WA, dan Barcode berawalan 0 tetap utuh)
+function saveStudentData(pin, studentData) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const studentSheet = ss.getSheetByName('Siswa');
+  if (!studentSheet) return { success: false, message: "Sheet 'Siswa' tidak ditemukan!" };
+
+  const cleanId = normalizeIdString(studentData.id);
+  const cleanName = studentData.name ? studentData.name.toString().trim() : "";
+  const cleanClass = studentData.class ? studentData.class.toString().trim() : "";
+  const cleanPhone = normalizeIdString(studentData.phone);
+  const cleanBarcode = normalizeIdString(studentData.barcode) || cleanId;
+
+  const rowIndex = parseInt(studentData.rowIndex);
+
+  if (rowIndex && rowIndex > 1) {
+    const rangeRow = studentSheet.getRange(rowIndex, 1, 1, 5);
+    rangeRow.setNumberFormat("@");
+    studentSheet.getRange(rowIndex, 1).setValue(toTextSheetValue(cleanId));
+    studentSheet.getRange(rowIndex, 2).setValue(cleanName);
+    studentSheet.getRange(rowIndex, 3).setValue(cleanClass);
+    studentSheet.getRange(rowIndex, 4).setValue(cleanPhone ? toTextSheetValue(cleanPhone) : "");
+    studentSheet.getRange(rowIndex, 5).setValue(toTextSheetValue(cleanBarcode));
+    return { success: true, message: "Data siswa berhasil diperbarui!" };
+  } else {
+    const nextRow = studentSheet.getLastRow() + 1;
+    const rangeRow = studentSheet.getRange(nextRow, 1, 1, 5);
+    rangeRow.setNumberFormat("@");
+    rangeRow.setValues([[
+      toTextSheetValue(cleanId),
+      cleanName,
+      cleanClass,
+      cleanPhone ? toTextSheetValue(cleanPhone) : "",
+      toTextSheetValue(cleanBarcode)
+    ]]);
+    return { success: true, message: "Siswa baru berhasil ditambahkan!" };
+  }
+}
+
+// 5B. Impor Batch Data Siswa dari File Excel/CSV (Anti-Ganda & Menjaga Leading Zero)
+function importStudentsBatch(pin, studentsList) {
+  const auth = verifyPin(pin);
+  if (!auth.success) {
+    return { success: false, message: auth.message, addedCount: 0, duplicateCount: 0, invalidCount: 0 };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const studentSheet = ss.getSheetByName('Siswa');
+  if (!studentSheet) {
+    return { success: false, message: "Sheet 'Siswa' tidak ditemukan!", addedCount: 0, duplicateCount: 0, invalidCount: 0 };
+  }
+
+  if (!Array.isArray(studentsList) || studentsList.length === 0) {
+    return { success: false, message: "Tidak ada baris data siswa yang ditemukan pada file.", addedCount: 0, duplicateCount: 0, invalidCount: 0 };
+  }
+
+  const existingData = studentSheet.getDataRange().getValues();
+  const existingNisn = new Set();
+  const existingBarcode = new Set();
+
+  for (let i = 1; i < existingData.length; i++) {
+    const n = normalizeIdString(existingData[i][0]).toLowerCase();
+    const b = normalizeIdString(existingData[i][4]).toLowerCase();
+    if (n) existingNisn.add(n);
+    if (b) existingBarcode.add(b);
+  }
+
+  let addedCount = 0;
+  let duplicateCount = 0;
+  let invalidCount = 0;
+  const rowsToAppend = [];
+
+  for (let i = 0; i < studentsList.length; i++) {
+    const item = studentsList[i] || {};
+    const cleanId = normalizeIdString(item.id);
+    const cleanName = item.name ? item.name.toString().trim() : "";
+    const cleanClass = item.class ? item.class.toString().trim() : "";
+    const cleanPhone = normalizeIdString(item.phone);
+    const cleanBarcode = normalizeIdString(item.barcode) || (cleanId ? "BAR-" + cleanId : "");
+
+    if (!cleanId || !cleanName) {
+      invalidCount++;
+      continue;
+    }
+
+    const nisnKey = cleanId.toLowerCase();
+    const barcodeKey = cleanBarcode.toLowerCase();
+
+    if (existingNisn.has(nisnKey) || (cleanBarcode && existingBarcode.has(barcodeKey))) {
+      duplicateCount++;
+      continue;
+    }
+
+    existingNisn.add(nisnKey);
+    if (cleanBarcode) existingBarcode.add(barcodeKey);
+
+    rowsToAppend.push([
+      toTextSheetValue(cleanId),
+      cleanName,
+      cleanClass,
+      cleanPhone ? toTextSheetValue(cleanPhone) : "",
+      toTextSheetValue(cleanBarcode)
+    ]);
+    addedCount++;
+  }
+
+  if (rowsToAppend.length > 0) {
+    const startRow = studentSheet.getLastRow() + 1;
+    const targetRange = studentSheet.getRange(startRow, 1, rowsToAppend.length, 5);
+    targetRange.setNumberFormat("@");
+    targetRange.setValues(rowsToAppend);
+  }
+
+  return {
+    success: true,
+    addedCount: addedCount,
+    duplicateCount: duplicateCount,
+    invalidCount: invalidCount,
+    message: `Impor selesai: ${addedCount} siswa baru ditambahkan, ${duplicateCount} data ganda dilewati${invalidCount > 0 ? `, ${invalidCount} baris tidak lengkap diabaikan` : ""}.`
+  };
+}
+
+// 6. Hapus Data Siswa
+function deleteStudentData(pin, rowIndex) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const studentSheet = ss.getSheetByName('Siswa');
+  if (!studentSheet) return { success: false, message: "Sheet 'Siswa' tidak ditemukan!" };
+
+  const row = parseInt(rowIndex);
+  if (row && row > 1) {
+    studentSheet.deleteRow(row);
+    return { success: true, message: "Data siswa berhasil dihapus!" };
+  }
+  return { success: false, message: "Baris tidak valid!" };
+}
+
+// Helper parser waktu
+function parseTimeSetting(value, timeZone) {
+  if (!value) return "";
+  if (value instanceof Date) {
+    return Utilities.formatDate(value, timeZone, "HH:mm:ss");
+  }
+  let str = value.toString().trim();
+  if (str.match(/^\d{2}:\d{2}(:\d{2})?$/)) {
+    return str.length === 5 ? str + ":00" : str;
+  }
+  try {
+    let d = new Date(value);
+    if (!isNaN(d.getTime())) {
+      return Utilities.formatDate(d, timeZone, "HH:mm:ss");
+    }
+  } catch(e) {}
+  return str;
+}
+
+// Helper format tanggal dari sel Spreadsheet agar konsisten dd/MM/yyyy
+function formatSheetDate(val, timeZone) {
+  if (!val) return "";
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, timeZone, "dd/MM/yyyy");
+  }
+  const str = val.toString().trim();
+  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  return str;
+}
+
+// Normalisasi input tanggal dari form HTML (yyyy-MM-dd atau dd/MM/yyyy) ke dd/MM/yyyy
+function normalizeTargetDate(dateInput, timeZone) {
+  const now = new Date();
+  const defaultStr = Utilities.formatDate(now, timeZone, "dd/MM/yyyy");
+  if (!dateInput) return defaultStr;
+  const trimmed = dateInput.toString().trim();
+  if (!trimmed) return defaultStr;
+
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  return trimmed;
+}
+
+// 6B. Monitoring Siswa Sudah Absen vs Tidak Absen pada Tanggal Tertentu
+function getAttendanceMonitoring(pin, targetDateInput) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const timeZone = ss.getSpreadsheetTimeZone();
+  const targetDate = normalizeTargetDate(targetDateInput, timeZone);
+
+  const studentSheet = ss.getSheetByName('Siswa');
+  if (!studentSheet) {
+    return { success: false, message: "Sheet 'Siswa' tidak ditemukan!" };
+  }
+
+  const logSheet = ss.getSheetByName('LogPresensi') || ss.getSheetByName('Presensi');
+  const logByNisn = {};
+
+  if (logSheet && logSheet.getLastRow() > 1) {
+    const logData = logSheet.getDataRange().getValues();
+    for (let r = 1; r < logData.length; r++) {
+      const rowDate = formatSheetDate(logData[r][1], timeZone);
+      if (rowDate === targetDate) {
+        const rowNisn = normalizeIdString(logData[r][6]);
+        if (rowNisn) {
+          logByNisn[rowNisn] = {
+            jamMasuk: normalizeIdString(logData[r][2]) || "-",
+            statusMasuk: normalizeIdString(logData[r][3]) || "HADIR MASUK",
+            jamPulang: normalizeIdString(logData[r][4]) || "-",
+            statusPulang: normalizeIdString(logData[r][5]) || "BELUM PULANG",
+            metode: normalizeIdString(logData[r][9]) || "-",
+            statusWa: normalizeIdString(logData[r][10]) || "-",
+            keterangan: logData[r].length > 11 ? normalizeIdString(logData[r][11]) : ""
+          };
+        }
+      }
+    }
+  }
+
+  const studentsData = studentSheet.getDataRange().getValues();
+  const records = [];
+  const classesSet = {};
+  let sudahAbsenCount = 0;
+  let tidakAbsenCount = 0;
+  let terlambatCount = 0;
+  let sakitCount = 0;
+  let izinCount = 0;
+  let alfaCount = 0;
+
+  for (let i = 1; i < studentsData.length; i++) {
+    const nisn = normalizeIdString(studentsData[i][0]);
+    const name = studentsData[i][1] ? studentsData[i][1].toString().trim() : "";
+    const cls = studentsData[i][2] ? studentsData[i][2].toString().trim() : "";
+    const phone = studentsData[i][3] ? normalizeIdString(studentsData[i][3]) : "";
+
+    if (!nisn || !name) continue;
+    if (cls) classesSet[cls] = true;
+
+    const logEntry = logByNisn[nisn] || null;
+    const isPresent = Boolean(logEntry);
+    const stMasuk = logEntry ? logEntry.statusMasuk : "TIDAK ABSEN";
+
+    if (isPresent) {
+      sudahAbsenCount++;
+      if (stMasuk === "TERLAMBAT MASUK") terlambatCount++;
+      if (stMasuk === "SAKIT") sakitCount++;
+      if (stMasuk === "IZIN") izinCount++;
+      if (stMasuk === "ALFA") alfaCount++;
+    } else {
+      tidakAbsenCount++;
+    }
+
+    records.push({
+      nisn: nisn,
+      name: name,
+      class: cls,
+      phone: phone,
+      hasAttended: isPresent,
+      attendanceGroup: isPresent ? "SUDAH_ABSEN" : "TIDAK_ABSEN",
+      jamMasuk: logEntry ? logEntry.jamMasuk : "-",
+      statusMasuk: stMasuk,
+      jamPulang: logEntry ? logEntry.jamPulang : "-",
+      statusPulang: logEntry ? logEntry.statusPulang : "-",
+      metode: logEntry ? logEntry.metode : "-",
+      statusWa: logEntry ? logEntry.statusWa : "-",
+      keterangan: logEntry ? logEntry.keterangan : ""
+    });
+  }
+
+  const classesList = Object.keys(classesSet).sort();
+
+  return {
+    success: true,
+    date: targetDate,
+    classes: classesList,
+    summary: {
+      total: records.length,
+      sudahAbsen: sudahAbsenCount,
+      tidakAbsen: tidakAbsenCount,
+      terlambat: terlambatCount,
+      sakit: sakitCount,
+      izin: izinCount,
+      alfa: alfaCount
+    },
+    records: records
+  };
+}
+
+// 6C. Admin Edit Status Kehadiran (SAKIT, IZIN, ALFA, HADIR MASUK, RESET) & Keterangan
+function saveAttendanceManualEdit(pin, payload) {
+  const auth = verifyPin(pin);
+  if (!auth.success) return { success: false, message: auth.message };
+
+  if (!payload || !payload.nisn) {
+    return { success: false, message: "NISN siswa tidak valid!" };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const timeZone = ss.getSpreadsheetTimeZone();
+  const targetDate = normalizeTargetDate(payload.date, timeZone);
+  const cleanNisn = normalizeIdString(payload.nisn);
+  const statusMode = (payload.statusMode || "SAKIT").toString().trim().toUpperCase();
+  const keterangan = payload.keterangan ? payload.keterangan.toString().trim() : "";
+
+  const studentSheet = ss.getSheetByName('Siswa');
+  if (!studentSheet) {
+    return { success: false, message: "Sheet 'Siswa' tidak ditemukan!" };
+  }
+
+  const studentsData = studentSheet.getDataRange().getValues();
+  let studentName = "";
+  let studentClass = "";
+  let parentPhone = "";
+  let foundStudent = false;
+
+  for (let i = 1; i < studentsData.length; i++) {
+    const colNisn = normalizeIdString(studentsData[i][0]);
+    if (colNisn === cleanNisn) {
+      studentName = studentsData[i][1] ? studentsData[i][1].toString().trim() : "";
+      studentClass = studentsData[i][2] ? studentsData[i][2].toString().trim() : "";
+      parentPhone = studentsData[i][3] ? normalizeIdString(studentsData[i][3]) : "";
+      foundStudent = true;
+      break;
+    }
+  }
+
+  if (!foundStudent) {
+    return { success: false, message: "Data siswa tidak ditemukan di sheet Siswa!" };
+  }
+
+  const expectedHeaders = getExpectedLogHeaders_();
+  const logSheet = ensureLogSheet_(ss);
+  const logData = logSheet.getDataRange().getValues();
+  let existingRowIndex = -1;
+
+  for (let r = 1; r < logData.length; r++) {
+    const rowDate = formatSheetDate(logData[r][1], timeZone);
+    const rowNisn = normalizeIdString(logData[r][6]);
+    if (rowDate === targetDate && rowNisn === cleanNisn) {
+      existingRowIndex = r + 1;
+      break;
+    }
+  }
+
+  if (statusMode === "RESET") {
+    if (existingRowIndex !== -1) {
+      logSheet.deleteRow(existingRowIndex);
+    }
+    return { success: true, message: `Status kehadiran ${studentName} pada ${targetDate} dikembalikan menjadi TIDAK ABSEN.` };
+  }
+
+  const now = new Date();
+  const currentTimeStr = Utilities.formatDate(now, timeZone, "HH:mm:ss");
+  let jamMasukVal = "-";
+  let statusMasukVal = statusMode;
+  let jamPulangVal = "-";
+  let statusPulangVal = statusMode;
+
+  if (statusMode === "HADIR" || statusMode === "HADIR MASUK") {
+    statusMasukVal = "HADIR MASUK";
+    jamMasukVal = existingRowIndex !== -1 && normalizeIdString(logData[existingRowIndex - 1][2]) && normalizeIdString(logData[existingRowIndex - 1][2]) !== "-"
+      ? normalizeIdString(logData[existingRowIndex - 1][2])
+      : currentTimeStr;
+    jamPulangVal = existingRowIndex !== -1 ? (normalizeIdString(logData[existingRowIndex - 1][4]) || "-") : "-";
+    statusPulangVal = existingRowIndex !== -1 ? (normalizeIdString(logData[existingRowIndex - 1][5]) || "BELUM PULANG") : "BELUM PULANG";
+  } else if (statusMode === "SAKIT" || statusMode === "IZIN" || statusMode === "ALFA") {
+    jamMasukVal = "-";
+    statusMasukVal = statusMode;
+    jamPulangVal = "-";
+    statusPulangVal = statusMode;
+  } else {
+    return { success: false, message: "Pilihan status kehadiran tidak dikenali!" };
+  }
+
+  const rowValues = [[
+    now,
+    targetDate,
+    jamMasukVal,
+    statusMasukVal,
+    jamPulangVal,
+    statusPulangVal,
+    toTextSheetValue(cleanNisn),
+    studentName,
+    studentClass,
+    "Edit Admin",
+    parentPhone ? "Input Manual Admin" : "No WA Kosong",
+    keterangan
+  ]];
+
+  if (existingRowIndex !== -1) {
+    const targetRange = logSheet.getRange(existingRowIndex, 1, 1, expectedHeaders.length);
+    logSheet.getRange(existingRowIndex, 7).setNumberFormat("@");
+    targetRange.setValues(rowValues);
+  } else {
+    const nextRow = logSheet.getLastRow() + 1;
+    const targetRange = logSheet.getRange(nextRow, 1, 1, expectedHeaders.length);
+    logSheet.getRange(nextRow, 7).setNumberFormat("@");
+    targetRange.setValues(rowValues);
+  }
+
+  return {
+    success: true,
+    message: `Kehadiran ${studentName} (${statusMasukVal}) berhasil diperbarui!`
+  };
+}
+
+// 7. Catat Presensi Masuk & Pulang Siswa + Kirim Notifikasi WA Orang Tua
+function recordAttendance(studentId, method) {
+  const cleanId = normalizeIdString(studentId);
+  if (!cleanId) {
+    return { success: false, message: "Kode Barcode / NISN kosong!" };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const studentSheet = ss.getSheetByName('Siswa');
+  const settingSheet = ss.getSheetByName('Setting');
+  
+  const expectedHeaders = getExpectedLogHeaders_();
+  const logSheet = ensureLogSheet_(ss);
+
+  if (!studentSheet || !settingSheet) {
+    return { success: false, message: "Struktur Sheet (Siswa/Setting) belum lengkap!" };
+  }
+
+  const studentsData = studentSheet.getDataRange().getValues();
+  let studentNisn = "";
+  let studentName = "";
+  let studentClass = "";
+  let parentPhone = "";
+  let found = false;
+
+  for (let i = 1; i < studentsData.length; i++) {
+    const colNisn = normalizeIdString(studentsData[i][0]);
+    const colBarcode = normalizeIdString(studentsData[i][4]) || colNisn;
+
+    if (colNisn === cleanId || colBarcode === cleanId) {
+      studentNisn = colNisn;
+      studentName = studentsData[i][1] ? studentsData[i][1].toString().trim() : "";
+      studentClass = studentsData[i][2] ? studentsData[i][2].toString().trim() : "";
+      parentPhone = studentsData[i][3] ? normalizeIdString(studentsData[i][3]) : "";
+      found = true;
+      break;
+    }
+  }
+
+  if (!found) {
+    return { success: false, message: "Barcode / NISN tidak terdaftar di sistem!" };
+  }
+
+  const timeZone = ss.getSpreadsheetTimeZone();
+  const now = new Date();
+  const timeString = Utilities.formatDate(now, timeZone, "HH:mm:ss");
+  const dateString = Utilities.formatDate(now, timeZone, "dd/MM/yyyy");
+
+  const jsDay = now.getDay(); 
+  let settingRow = 3;
+  if (jsDay >= 1 && jsDay <= 6) {
+    settingRow = 2 + jsDay;
+  } else if (jsDay === 0) {
+    settingRow = 8;
+  }
+
+  const rawJamMasuk = settingSheet.getRange(settingRow, 2).getValue();
+  const rawJamPulang = settingSheet.getRange(settingRow, 3).getValue();
+
+  const maxMasukStr = parseTimeSetting(rawJamMasuk, timeZone);
+  const minPulangStr = parseTimeSetting(rawJamPulang, timeZone);
+  const isWaktuPulang = (minPulangStr !== "" && timeString >= minPulangStr);
+
+  const logData = logSheet.getDataRange().getValues();
+  let existingRowIndex = -1;
+  let existingJamMasuk = "";
+  let existingJamPulang = "";
+
+  for (let r = 1; r < logData.length; r++) {
+    const rowDate = formatSheetDate(logData[r][1], timeZone);
+    const rowNisn = normalizeIdString(logData[r][6]);
+    if (rowDate === dateString && (rowNisn === studentNisn || rowNisn === cleanId)) {
+      existingRowIndex = r + 1;
+      existingJamMasuk = normalizeIdString(logData[r][2]);
+      existingJamPulang = normalizeIdString(logData[r][4]);
+      break;
+    }
+  }
+
+  let statusPresensi = "";
+  let isWarning = false;
+  let waStatusMsg = "Nomor WA Tidak Diisi";
+
+  if (isWaktuPulang) {
+    statusPresensi = "HADIR PULANG";
+
+    if (existingRowIndex !== -1) {
+      if (existingJamPulang !== "" && existingJamPulang !== "-") {
+        return {
+          success: false,
+          message: `${studentName} sudah presensi masuk (${existingJamMasuk}) dan pulang (${existingJamPulang}) hari ini.`
+        };
+      }
+
+      logSheet.getRange(existingRowIndex, 1).setValue(now);
+      logSheet.getRange(existingRowIndex, 5).setValue(timeString);
+      logSheet.getRange(existingRowIndex, 6).setValue(statusPresensi);
+      logSheet.getRange(existingRowIndex, 10).setValue(method);
+
+      if (parentPhone !== "") {
+        waStatusMsg = sendWhatsAppNotification(parentPhone, studentName, studentClass, statusPresensi, timeString, dateString);
+        logSheet.getRange(existingRowIndex, 11).setValue(waStatusMsg);
+      }
+    } else {
+      if (parentPhone !== "") {
+        waStatusMsg = sendWhatsAppNotification(parentPhone, studentName, studentClass, statusPresensi, timeString, dateString);
+      }
+
+      const nextRow = logSheet.getLastRow() + 1;
+      const newRowRange = logSheet.getRange(nextRow, 1, 1, expectedHeaders.length);
+      logSheet.getRange(nextRow, 7).setNumberFormat("@");
+      newRowRange.setValues([[
+        now,
+        dateString,
+        "-",
+        "TIDAK ABSEN MASUK",
+        timeString,
+        statusPresensi,
+        toTextSheetValue(studentNisn),
+        studentName,
+        studentClass,
+        method,
+        parentPhone ? waStatusMsg : "No WA Kosong",
+        ""
+      ]]);
+    }
+  } else {
+    if (existingRowIndex !== -1) {
+      return {
+        success: false,
+        message: `${studentName} sudah presensi masuk pukul ${existingJamMasuk}. Presensi pulang dibuka mulai pukul ${minPulangStr || 'pulang'}.`
+      };
+    }
+
+    if (maxMasukStr && timeString > maxMasukStr) {
+      statusPresensi = "TERLAMBAT MASUK";
+      isWarning = true;
+    } else {
+      statusPresensi = "HADIR MASUK";
+    }
+
+    if (parentPhone !== "") {
+      waStatusMsg = sendWhatsAppNotification(parentPhone, studentName, studentClass, statusPresensi, timeString, dateString);
+    }
+
+    const nextRow = logSheet.getLastRow() + 1;
+    const newRowRange = logSheet.getRange(nextRow, 1, 1, expectedHeaders.length);
+    logSheet.getRange(nextRow, 7).setNumberFormat("@");
+    newRowRange.setValues([[
+      now,
+      dateString,
+      timeString,
+      statusPresensi,
+      "-",
+      "BELUM PULANG",
+      toTextSheetValue(studentNisn),
+      studentName,
+      studentClass,
+      method,
+      parentPhone ? waStatusMsg : "No WA Kosong",
+      ""
+    ]]);
+  }
+
+  return {
+    success: true,
+    student: studentName,
+    status: statusPresensi,
+    time: timeString,
+    date: dateString,
+    isWarning: isWarning,
+    waStatus: waStatusMsg
+  };
+}
+
+// 8. Helper WhatsApp Fonnte API ke Orang Tua
+function sendWhatsAppNotification(phone, name, studentClass, status, time, date) {
+  try {
+    const token = getFonnteToken_();
+    if (!token || token === "TOKEN_FONNTE_ANDA_DI_SINI") {
+      return "Token WA Belum Dikonfigurasi";
+    }
+
+    let formattedPhone = normalizeIdString(phone).replace(/[^0-9]/g, '');
+    if (formattedPhone.startsWith('0')) {
+      formattedPhone = '62' + formattedPhone.slice(1);
+    }
+    if (!formattedPhone) {
+      return "Nomor WA Tidak Valid";
+    }
+
+    const message = 
+      `*NOTIFIKASI PRESENSI SMP NEGERI 1 NGAWEN*\n\n` +
+      `Yth. Bapak/Ibu Orang Tua/Wali dari:\n` +
+      `• *Nama:* ${name}\n` +
+      `• *Kelas:* ${studentClass}\n\n` +
+      `Informasi Presensi Putra/Putri Anda:\n` +
+      `• *Status:* *${status}*\n` +
+      `• *Tanggal:* ${date}\n` +
+      `• *Pukul:* ${time} WIB\n\n` +
+      `_Pesan otomatis dikirim oleh Sistem Presensi SMP Negeri 1 Ngawen._`;
+
+    const payload = {
+      'target': formattedPhone,
+      'message': message
+    };
+
+    const options = {
+      'method': 'post',
+      'headers': {
+        'Authorization': token
+      },
+      'payload': payload,
+      'muteHttpExceptions': true
+    };
+
+    const response = UrlFetchApp.fetch('https://api.fonnte.com/send', options);
+    const result = JSON.parse(response.getContentText());
+
+    if (result.status === true || result.status === "true" || result.status == 1) {
+      return "WhatsApp Terkirim";
+    } else {
+      return "Gagal WA: " + (result.reason || result.message || "Error Gateway");
+    }
+  } catch (e) {
+    return "Error WA: " + e.toString();
+  }
+}
